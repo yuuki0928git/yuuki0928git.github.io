@@ -139,20 +139,54 @@ export function indexBaseLogs(entries) {
   return { byTarget, latestByTarget, allPaths, allPathsNfc, errors };
 }
 
-// Require an ordered, one-to-one match. A single message cannot cover two duplicates.
-function containsHistory(previous, next) {
-  let i = 0;
-  for (const event of next) {
-    const old = previous[i];
-    if (!old) break;
-    if (old.date === event.date && old.time === event.time && old.label === event.label &&
-        old.sender === event.sender && old.body === event.body) i++;
+// Index the final version once. Match duplicates to distinct positions in order.
+function historyIndex(events) {
+  const positions = new Map();
+  const slots = new Map();
+  for (const [i, event] of events.entries()) {
+    const key = intKey(event);
+    if (!positions.has(key)) positions.set(key, []);
+    positions.get(key).push(i);
+    const slot = intSlotKey(event);
+    slots.set(slot, (slots.get(slot) || 0) + 1);
   }
-  return i === previous.length;
+  return previous => {
+    const counts = new Map();
+    const matches = new Map();
+    const missing = new Set();
+    let last = -1;
+    let reordered = false;
+    for (const event of previous) {
+      const key = intKey(event);
+      const slot = intSlotKey(event);
+      const list = positions.get(key);
+      const used = counts.get(key) || 0;
+      if (!list || used >= list.length) {
+        missing.add(slot);
+        continue;
+      }
+      counts.set(key, used + 1);
+      matches.set(slot, (matches.get(slot) || 0) + 1);
+      let lo = used, hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (list[mid] <= last) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo === list.length) reordered = true;
+      else last = list[lo];
+    }
+    // An unmatched event on both sides of the same slot has competing content.
+    for (const slot of missing) {
+      if ((slots.get(slot) || 0) > (matches.get(slot) || 0)) return 'conflict';
+    }
+    if (reordered) return 'conflict';
+    return missing.size ? 'incomplete' : 'covered';
+  };
 }
 
 // Only explicitly registered conversations qualify. Never infer a deletion from a suffix alone.
-async function planRetirement(index, mapping, planned, read, blocked) {
+async function planRetirement(index, mapping, planned, read, blocked, held, warnings) {
   const normal = new Set([
     ...(mapping.normal || []).map(x => x.target),
     ...(mapping.thread_overrides || []).map(x => x.target),
@@ -165,6 +199,7 @@ async function planRetirement(index, mapping, planned, read, blocked) {
   const retired = [];
   const claimed = new Set();
   for (const target of targets) {
+    if (held.some(h => normalizeNfc(h.target) === target)) continue;
     const latest = index.latestByTarget.get(target);
     if (!latest) continue;
     const versions = index.byTarget.get(normalizeNfc(latest.prefix));
@@ -184,23 +219,35 @@ async function planRetirement(index, mapping, planned, read, blocked) {
     const parse = target === integrated
       ? bytes => parseIntegratedLog(bytes, mapping.integrated.initial_label)
       : parseNormalLog;
-    // Check consecutive versions, keeping at most two parsed histories at a time.
-    let previous = [];
-    let valid = true;
+    const isIntegrated = target === integrated;
+    const finalBytes = update ? update.bytes : await read(latest.entry);
+    const final = parse(finalBytes);
+    const compare = final.ok && final.events.length ? historyIndex(final.events) : null;
+    const omit = [];
+    const keep = [];
+    let conflict = false;
     for (const version of versions) {
-      const parsed = parse(await read(version.entry));
-      if (!parsed.ok || !parsed.events.length || !containsHistory(previous, parsed.events)) {
-        valid = false;
+      if (!update && version === latest) continue;
+      const bytes = await read(version.entry);
+      const old = parse(bytes);
+      const status = compare && old.ok && old.events.length ? compare(old.events) : 'incomplete';
+      // Normal logs are append-only. Even formatting and the BOM must survive.
+      const prefix = isIntegrated || (bytes.length <= finalBytes.length &&
+        bytes.every((byte, i) => finalBytes[i] === byte));
+      if (status === 'conflict' || (version === latest && update && (!prefix || status !== 'covered'))) {
+        conflict = true;
         break;
       }
-      previous = parsed.events;
+      if (status === 'covered' && prefix) omit.push(version.path);
+      else keep.push(version.path);
     }
-    if (valid && update) {
-      const parsed = parse(update.bytes);
-      valid = parsed.ok && containsHistory(previous, parsed.events);
+    if (conflict) {
+      held.push({target, code:'E_HISTORY_CONFLICT', message:'既存の本文・反応・順序の整合を確認できません。'});
+      continue;
     }
-    if (!valid) reject();
-    else for (const v of versions) if (update || v !== latest) retired.push(v.path);
+    retired.push(...omit);
+    for (const path of keep) warnings.push({target, code:'W_HISTORY_RETAINED',
+      message:`旧版「${path}」の全情報を最新版で確認できないため、元のまま保持します。`});
   }
   return retired;
 }
@@ -797,11 +844,11 @@ export function renderIntegratedEvents(events, { initialLabel, eol = '\n', hasTr
 }
 
 function intKey(ev) {
-  return `${ev.label}\0${ev.date}\0${ev.time}\0${ev.sender}\0${ev.body}`;
+  return JSON.stringify([ev.label, ev.date, ev.time, ev.sender, ev.body]);
 }
 
 function intSlotKey(ev) {
-  return `${ev.label}\0${ev.date}\0${ev.time}\0${ev.sender}`;
+  return JSON.stringify([ev.label, ev.date, ev.time, ev.sender]);
 }
 
 function cmpDateTime(a, b) {
@@ -823,6 +870,26 @@ function reconcileIntegrated(existingEvents, incomingEvents) {
         code: 'E_INTEGRATED_ORDER_CONFLICT',
         message: '既存統合ログ内で時刻逆転が検出されたため安全に挿入できません。',
       };
+    }
+  }
+
+  // Sources have independent clocks. Only compare the order within each label.
+  const byLabel = new Map();
+  for (const ev of existingEvents) {
+    if (!byLabel.has(ev.label)) byLabel.set(ev.label, []);
+    byLabel.get(ev.label).push(ev);
+  }
+  const incomingByLabel = new Map();
+  for (const ev of incomingEvents) {
+    if (!incomingByLabel.has(ev.label)) incomingByLabel.set(ev.label, []);
+    incomingByLabel.get(ev.label).push(ev);
+  }
+  for (const [label, previous] of byLabel) {
+    const incoming = incomingByLabel.get(label);
+    if (!incoming) continue;
+    const known = new Set(previous.map(intKey));
+    if (historyIndex(previous)(incoming.filter(ev => known.has(intKey(ev)))) === 'conflict') {
+      return {ok:false, code:'E_INTEGRATED_ORDER_CONFLICT', message:'統合元で既存発言の順序が異なります。'};
     }
   }
 
@@ -865,53 +932,13 @@ function reconcileIntegrated(existingEvents, incomingEvents) {
     }
   }
 
-  // 3. Slot-level body diff check: (label, date, time, sender)
-  const existingSlotTotal = new Map();
-  const incomingSlotTotal = new Map();
-  for (const ev of existingEvents) {
-    const sk = intSlotKey(ev);
-    existingSlotTotal.set(sk, (existingSlotTotal.get(sk) || 0) + 1);
+  // Never choose between conflicting versions, even when counts happen to match.
+  const oldSlots = new Set(unmatchedExisting.map(intSlotKey));
+  if (unmatchedIncoming.some(ev => oldSlots.has(intSlotKey(ev)))) {
+    return { ok:false, code:'E_INTEGRATED_SLOT_AMBIGUOUS',
+      message:'同じラベル・日時・送信者に異なる本文またはリアクションがあります。' };
   }
-  for (const ev of incomingEvents) {
-    const sk = intSlotKey(ev);
-    incomingSlotTotal.set(sk, (incomingSlotTotal.get(sk) || 0) + 1);
-  }
-
-  const unmatchedExistingBySlot = new Map();
-  for (const ev of unmatchedExisting) {
-    const sk = intSlotKey(ev);
-    unmatchedExistingBySlot.set(sk, (unmatchedExistingBySlot.get(sk) || 0) + 1);
-  }
-
-  const toInsert = [];
-  const keepOldSlots = new Set();
-
-  for (const ev of unmatchedIncoming) {
-    const sk = intSlotKey(ev);
-    const exUnmatched = unmatchedExistingBySlot.get(sk) || 0;
-    if (exUnmatched > 0) {
-      const exTot = existingSlotTotal.get(sk) || 0;
-      const incTot = incomingSlotTotal.get(sk) || 0;
-      if (exTot >= incTot) {
-        // Old count covers incoming count -> keep existing wording with warning & explicit confirmation
-        if (!keepOldSlots.has(sk)) {
-          keepOldSlots.add(sk);
-          warnings.push({
-            code: 'W_INTEGRATED_BODY_DIFF_KEEP_OLD',
-            message: '同一スロット(ラベル・日時・送信者)で本文差がありますが、既存件数が十分なため旧表記を保持します。確認が必要です。',
-          });
-        }
-        continue;
-      }
-      // Body difference AND insufficient existing count -> ambiguous STOP!
-      return {
-        ok: false,
-        code: 'E_INTEGRATED_SLOT_AMBIGUOUS',
-        message: '同一スロット(ラベル・日時・送信者)で本文差があり既存件数も不足しているため曖昧として保留しました。',
-      };
-    }
-    toInsert.push(ev);
-  }
+  const toInsert = unmatchedIncoming;
 
   if (toInsert.length === 0) {
     return { ok: true, merged: existingEvents, addedCount: 0, warnings };
@@ -1009,6 +1036,7 @@ export async function analyzeAndPlan({
 }) {
   const warnings = [...initialWarnings];
   const blocked = [...initialErrors];
+  const held = [];
   const unmapped = [];
   const ignored = [];
   const planned = [];
@@ -1242,7 +1270,7 @@ export async function analyzeAndPlan({
       }
       const parsed = parseNormalLog(baseBytes);
       if (!parsed.ok) {
-        blocked.push({ code: parsed.code, message: parsed.message, target });
+        held.push({ code: parsed.code, message: parsed.message, target });
         continue;
       }
 
@@ -1264,10 +1292,14 @@ export async function analyzeAndPlan({
 
       const boundary = findNormalBoundary(parsed.events, converted);
       if (!boundary.ok) {
-        blocked.push({ code: boundary.code, message: boundary.message, target });
+        held.push({ code: boundary.code, message: boundary.message, target });
         continue;
       }
 
+      if (historyIndex(parsed.events)(converted.slice(0, boundary.boundaryIndex + 1)) === 'conflict') {
+        held.push({target, code:'E_HISTORY_CONFLICT', message:'追記境界以前の本文・反応・順序に矛盾があります。'});
+        continue;
+      }
       const newEvents = converted.slice(boundary.boundaryIndex + 1);
       if (newEvents.length === 0) {
         // No change: do NOT bump version!
@@ -1279,7 +1311,7 @@ export async function analyzeAndPlan({
       let reversal = false;
       for (const ev of newEvents) {
         if (cmpDateTime(ev, boundaryEv) < 0) {
-          blocked.push({
+          held.push({
             code: 'E_TIME_REVERSAL',
             message: `${target}: 境界より過去の時刻イベントが後続に存在するため停止しました。`,
             target,
@@ -1331,6 +1363,13 @@ export async function analyzeAndPlan({
 
       const outText = appendNormalToRawText(parsed, newEvents);
       const outBytes = encodeUtf8(outText, parsed.hasBom);
+      const roundTrip = parseNormalLog(outBytes);
+      const expected = parsed.events.concat(newEvents);
+      if (!roundTrip.ok || roundTrip.events.length !== expected.length ||
+          roundTrip.events.some((event, i) => intKey(event) !== intKey(expected[i]))) {
+        held.push({target, code:'E_NORMAL_VERIFY_FAILED', message:'追記前後の発言を正確に再現できません。'});
+        continue;
+      }
       const sha = await sha256Hex(outBytes);
 
       planned.push({
@@ -1419,7 +1458,7 @@ export async function analyzeAndPlan({
           const baseBytes = await readBaseEntry(latest.entry);
           parsedIg = parseIntegratedLog(baseBytes, igCfg.initial_label);
           if (!parsedIg.ok) {
-            blocked.push({ code: parsedIg.code, message: parsedIg.message, target });
+            held.push({ code: parsedIg.code, message: parsedIg.message, target });
             igBlocked = true;
           }
         } catch (e) {
@@ -1458,7 +1497,7 @@ export async function analyzeAndPlan({
       if (!igBlocked) {
         const rec = reconcileIntegrated(parsedIg.events, incomingAll);
         if (!rec.ok) {
-          blocked.push({ code: rec.code, message: rec.message, target });
+          held.push({ code: rec.code, message: rec.message, target });
         } else {
           for (const w of rec.warnings) warnings.push({ ...w, target });
           if (rec.addedCount > 0) {
@@ -1482,7 +1521,8 @@ export async function analyzeAndPlan({
 
               // Strict re-parse verification!
               const verify = parseIntegratedLog(outBytes, igCfg.initial_label);
-              if (!verify.ok || verify.events.length !== rec.merged.length) {
+              if (!verify.ok || verify.events.length !== rec.merged.length ||
+                  verify.events.some((ev,i) => intKey(ev) !== intKey(rec.merged[i]))) {
                 blocked.push({
                   code: 'E_INTEGRATED_VERIFY_FAILED',
                   message: '生成された完全統合ログの再パース検証に失敗しました。',
@@ -1530,7 +1570,16 @@ export async function analyzeAndPlan({
   // Check output path collision against reserved v2 metadata path
   const hasV2MappingInBase = baseEntries.some((e) => e.path === V2_MAPPING_ZIP_PATH);
   const retired = blocked.length || unmapped.length ? [] :
-    await planRetirement(baseIndex, mapping, planned, readBaseEntry, blocked);
+    await planRetirement(baseIndex, mapping, planned, readBaseEntry, blocked, held, warnings);
+  if (held.length) {
+    const excluded = new Set(held.map(h => normalizeNfc(h.target)));
+    for (let i = planned.length - 1; i >= 0; i--) {
+      if (excluded.has(normalizeNfc(planned[i].target))) planned.splice(i, 1);
+    }
+    for (const h of held) warnings.push({target:h.target, code:'W_HISTORY_HELD',
+      message:`「${h.target}」を保留し全版を保持します。${h.message}`});
+    if (!planned.length && !retired.length) blocked.push(...held);
+  }
   const canSave = blocked.length === 0 && unmapped.length === 0;
   const noChanges = canSave && planned.length === 0 && !retired.length && !mappingChanged;
 
@@ -1545,6 +1594,7 @@ export async function analyzeAndPlan({
     needsWarningConfirm: warnings.length > 0,
     inventory,
     retired,
+    held,
     planned,
     blocked,
     unmapped,
@@ -1578,6 +1628,7 @@ export function buildAuditReport(plan, { includeDetails = false } = {}) {
       unmapped: plan.unmapped.length,
       ignored: plan.ignored.length,
       warnings: plan.warnings.length,
+      held: plan.held.length,
       retiredTxtMembers: plan.retired.length,
       oldTxtMembers: Object.keys(plan.oldMemberSha256).length,
     },
@@ -1607,6 +1658,7 @@ export function buildAuditReport(plan, { includeDetails = false } = {}) {
 
   if (includeDetails) {
     report.inventory = plan.inventory;
+    report.held = plan.held;
     report.blocked = plan.blocked.map((b) => ({
       code: b.code,
       target: b.target ?? null,

@@ -237,7 +237,8 @@ function renderSummary(summary) {
     makeKvList([
       ['モード', summary.mode],
       ['mapping由来', summary.mappingSource],
-      ['最新版に集約する旧TXT', `${summary.retired.length}件`],
+      ['全版を保持して保留する会話', `${summary.heldCount}件`],
+      ['継承を確認済みの旧TXT', `${summary.retired.length}件`],
       ['更新予定ファイル', `${summary.planned.length}件`],
       ['保留 (blocked)', `${summary.blocked.length}件`],
       ['未登録 (unmapped)', `${summary.unmapped.length}件`],
@@ -462,9 +463,13 @@ function ensureWorker() {
           'error'
         );
       } else if (msg.summary.noChanges) {
-        setStatus('変更なし・元ZIPを維持してください（版は上げません）。', 'info');
+        setStatus(msg.summary.needsWarningConfirm
+          ? '変更なし。警告を確認し、旧版を含む元ZIPを保持してください。'
+          : '変更なし・元ZIPを維持してください（版は上げません）。', msg.summary.needsWarningConfirm ? 'warn' : 'info');
       } else if (msg.summary.needsWarningConfirm) {
-        setStatus('照合完了（警告あり）。内容を確認してチェックを入れると保存できます。', 'warn');
+        setStatus(msg.summary.heldCount
+          ? `${msg.summary.heldCount}件を保留し、元のまま保持します。警告を確認すると他の更新を保存できます。`
+          : '照合完了（警告あり）。内容を確認してチェックを入れると保存できます。', 'warn');
       } else {
         setStatus(`照合完了。${msg.summary.planned.length}件を更新し、旧版${msg.summary.retired.length}件を除きます。「更新ZIPを保存」を押してください。`, 'info');
       }

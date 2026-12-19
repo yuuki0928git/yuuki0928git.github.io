@@ -544,7 +544,7 @@ test('integrated mid-history insertion, Giphy stamp, compact_blank_lines, rename
   assert.ok(txt.includes('――アカウント切替: IG(A) → IG(B)――\n10:00:05 別名A: [スタンプ]'));
   assert.ok(txt.includes('10:00:06 合成B: [シェア: https://example.org/x]'));
 
-  // Slot body diff: existing count sufficient -> warn W_INTEGRATED_BODY_DIFF_KEEP_OLD
+  // Slot body diff: equal count still requires a hold
   const diffKeep = await assembleMetaThreads([
     {
       account: 'account-A', folder: 'fa', dirPath: 'messages/inbox/fa', page: 1,
@@ -562,9 +562,9 @@ test('integrated mid-history insertion, Giphy stamp, compact_blank_lines, rename
     },
   ]);
   const pKeep = await analyzeAndPlan({ threads: diffKeep.threads, baseEntries: baseZip.entries, readBaseEntry: (e) => baseZip.readEntryBytes(e), mapping, mode: 'integrated' });
-  assert.equal(pKeep.canSave, true);
+  assert.equal(pKeep.canSave, false);
   assert.equal(pKeep.needsWarningConfirm, true);
-  assert.ok(pKeep.warnings.some((w) => w.code === 'W_INTEGRATED_BODY_DIFF_KEEP_OLD'));
+  assert.ok(pKeep.held.some(h => h.code === 'E_INTEGRATED_SLOT_AMBIGUOUS'));
 
   // Slot body diff: existing count insufficient -> block E_INTEGRATED_SLOT_AMBIGUOUS
   const diffAmb = await assembleMetaThreads([
@@ -732,7 +732,7 @@ test('latest only: compact registered histories even without new messages, retai
   assert.deepEqual(input,original);
 });
 
-test('latest only: stop on missing history, reduced duplicate count or ambiguous directory', async () => {
+test('history: warn on old-only information, block ambiguous directory', async () => {
   const sc = await buildSyntheticBaseScenario();
   for (const [name,body] of [
     ['samplever1.1.txt','2026.12.18\n23:00:00 A: missing\n'],
@@ -742,8 +742,14 @@ test('latest only: stop on missing history, reduced duplicate count or ambiguous
     const base = await openZip(await makeZipFromMap({[name]:body,'samplever1.9.txt':sc.sampleBase}));
     const plan = await analyzeAndPlan({threads:[],mapping:sc.mapping,mode:'normal',
       baseEntries:base.entries,readBaseEntry:e=>base.readEntryBytes(e)});
-    assert.equal(plan.canSave,false);
-    assert(plan.blocked.some(b=>b.code==='E_HISTORY_UNCERTAIN'));
+    if (name.startsWith('other/')) {
+      assert.equal(plan.canSave,false);
+      assert(plan.blocked.some(b=>b.code==='E_HISTORY_UNCERTAIN'));
+    } else {
+      assert(plan.canSave && plan.noChanges);
+      assert(plan.warnings.some(w=>w.code==='W_HISTORY_RETAINED'));
+      assert.deepEqual(plan.retired,[]);
+    }
   }
 });
 
@@ -771,4 +777,118 @@ test('latest only: preserve all generations through an integrated insertion and 
     assert(content.includes(item.kind==='normal'?'また明日':'別アカ挨拶'));
   }
   assert.deepEqual(input,snapshot);
+});
+
+test('history: keep unverifiable or unique older versions and warn, while safely appending', async () => {
+  const sc = await buildSyntheticBaseScenario();
+  const {threads} = await assembleMetaThreads(sc.rawPages);
+  const files = {
+    'samplever1.5.txt':'unrecognized history',
+    'samplever1.6.txt':'2026.12.18\n22:00:00 合成B: only here →👍(合成A)\n',
+    'samplever1.7.txt':sc.sampleBase+'23:59:59 合成B: また明日\n',
+    'samplever1.8.txt':sc.sampleBase,
+    'samplever1.9.txt':sc.sampleBase,
+    'fullver1.0.txt':sc.fullBase
+  };
+  const baseZip = await openZip(await makeZipFromMap(files));
+  const plan = await analyzeAndPlan({threads, mapping:sc.mapping, mode:'both',
+    baseEntries:baseZip.entries,readBaseEntry:e=>baseZip.readEntryBytes(e)});
+  assert(plan.canSave && plan.needsWarningConfirm);
+  assert.equal(plan.warnings.filter(w=>w.code==='W_HISTORY_RETAINED').length,3);
+  const result = await buildAndVerifyUpdatedZip({baseZip,plan,effectiveMapping:sc.mapping});
+  const out = await openZip(result.zipBytes);
+  const read = async path=>out.readEntryBytes(out.entries.find(e=>e.path===path));
+  for (const name of Object.keys(files).slice(0,3)) assert.deepEqual(await read(name),enc(files[name]));
+  assert.deepEqual((await read('samplever2.0.txt')).slice(0,enc(sc.sampleBase).length),enc(sc.sampleBase));
+  assert(!out.entries.some(e=>/samplever1\.[89]/.test(e.path)));
+});
+
+test('history: conflicting reaction holds just that conversation and preserves all its versions', async () => {
+  const sc = await buildSyntheticBaseScenario();
+  const {threads} = await assembleMetaThreads(sc.rawPages);
+  const files = {'samplever1.8.txt':sc.sampleBase.replace('おやすみ','おやすみ →👍(合成B)'),
+    'samplever1.9.txt':sc.sampleBase,'fullver1.0.txt':sc.fullBase};
+  const baseZip = await openZip(await makeZipFromMap(files));
+  const plan = await analyzeAndPlan({threads,mapping:sc.mapping,mode:'both',
+    baseEntries:baseZip.entries,readBaseEntry:e=>baseZip.readEntryBytes(e)});
+  assert.deepEqual(plan.planned.map(p=>p.target),['full']);
+  assert(plan.canSave && plan.needsWarningConfirm);
+  assert.deepEqual(plan.held.map(h=>h.target),['sample']);
+  const result = await buildAndVerifyUpdatedZip({baseZip,plan,effectiveMapping:sc.mapping});
+  const out = await openZip(result.zipBytes);
+  for (const name of ['samplever1.8.txt','samplever1.9.txt']) {
+    assert.deepEqual(await out.readEntryBytes(out.entries.find(e=>e.path===name)),enc(files[name]));
+  }
+});
+
+test('history: ordinary insertion retains the older TXT, integrated chronological insertion covers it', async () => {
+  const sc = await buildSyntheticBaseScenario();
+  const first = '2026.12.18\n23:55:00 合成A: one →👍(合成B)\n';
+  const last = '23:59:59 合成B: two\n';
+  const old = first+last;
+  const current = first+'23:57:00 合成B: inserted\n'+last;
+  const base = await openZip(await makeZipFromMap({
+    'samplever1.0.txt':old,'samplever1.1.txt':current,
+    'fullver1.0.txt':old,'fullver1.1.txt':current
+  }));
+  const plan = await analyzeAndPlan({threads:[],mapping:sc.mapping,mode:'normal',
+    baseEntries:base.entries,readBaseEntry:e=>base.readEntryBytes(e)});
+  assert.deepEqual(plan.retired,['fullver1.0.txt']);
+  assert(plan.warnings.some(w=>w.code==='W_HISTORY_RETAINED' && w.target==='sample'));
+});
+
+test('history: changing sender, time, order or reaction never qualifies for omission', async () => {
+  const sc = await buildSyntheticBaseScenario();
+  const day = '2026.12.18\n';
+  const one = '23:55:00 合成A: one →👍(合成B)\n';
+  const two = '23:55:00 合成B: two\n';
+  for (const [old,conflict] of [[one.replace('合成A','other')+two,false],
+    [one.replace('23:55','23:54')+two,false],[two+one,true],[one.replace('👍','❤️')+two,true]]) {
+    const base = await openZip(await makeZipFromMap({'fullver1.0.txt':day+old,'fullver1.1.txt':day+one+two}));
+    const plan = await analyzeAndPlan({threads:[],mapping:sc.mapping,mode:'normal',
+      baseEntries:base.entries,readBaseEntry:e=>base.readEntryBytes(e)});
+    assert.deepEqual(plan.retired,[]);
+    assert.equal(plan.held.length,Number(conflict));
+    assert(plan.needsWarningConfirm);
+  }
+});
+
+test('history: contradictory source before an exact normal boundary prevents append', async () => {
+  const sc = await buildSyntheticBaseScenario();
+  const base = await openZip(sc.baseZipBytes);
+  const {threads} = await assembleMetaThreads(sc.rawPages);
+  const msg = threads.find(t=>t.account==='account-A').messages.find(m=>m.content==='おやすみ');
+  msg.content = 'edited';
+  const plan = await analyzeAndPlan({threads,mapping:sc.mapping,mode:'normal',
+    baseEntries:base.entries,readBaseEntry:e=>base.readEntryBytes(e)});
+  assert.equal(plan.canSave,false);
+  assert.deepEqual(plan.planned,[]);
+  assert(plan.held.some(h=>h.code==='E_HISTORY_CONFLICT'));
+});
+
+test('history: hold a normal append that would parse multiline content as another sender', async () => {
+  const sc = await buildSyntheticBaseScenario();
+  const base = await openZip(sc.baseZipBytes);
+  const {threads} = await assembleMetaThreads(sc.rawPages);
+  const message = threads.find(t=>t.account==='account-A').messages.find(m=>m.content==='日付またぎ！');
+  message.content += '\n00:00:06 A: not a separate message';
+  const plan = await analyzeAndPlan({threads,mapping:sc.mapping,mode:'normal',
+    baseEntries:base.entries,readBaseEntry:e=>base.readEntryBytes(e)});
+  assert(plan.held.some(h=>h.code==='E_NORMAL_VERIFY_FAILED'));
+  assert.equal(plan.canSave,false);
+  assert.deepEqual(plan.retired,[]);
+});
+
+test('history: conflicting equal-second integrated order cannot be merged', async () => {
+  const sc = await buildSyntheticBaseScenario();
+  const base = await openZip(await makeZipFromMap({
+    'fullver1.0.txt':'2026.12.18\n23:55:00 合成A: one\n23:55:00 合成A: two\n'
+  }));
+  const {threads} = await assembleMetaThreads(sc.rawPages);
+  const thread = threads.find(t=>t.account==='account-A');
+  thread.messages = ['two','one'].map(content=>({...thread.messages[0],content}));
+  const plan = await analyzeAndPlan({threads,mapping:sc.mapping,mode:'integrated',
+    baseEntries:base.entries,readBaseEntry:e=>base.readEntryBytes(e)});
+  assert(plan.held.some(h=>h.code==='E_INTEGRATED_ORDER_CONFLICT'));
+  assert.equal(plan.canSave,false);
 });

@@ -90,3 +90,37 @@ test('T13–15: offline fixture update, cancellation, invalidation and reuse', a
   expect(errors).toEqual([]);
   expect(requests).toEqual([]);
 });
+
+test('history warning requires confirmation and preserves unique old TXT in download', async ({page}, info) => {
+  test.setTimeout(90000);
+  const {openZip} = await import('../zip-reader.js');
+  const {buildZip} = await import('../zip-writer.js');
+  const f = name => join(process.env.FIXTURES_DIR,name);
+  const base = await openZip(readFileSync(f('base.zip')));
+  const old = {path:'samplever1.7.txt',data:new TextEncoder().encode('2026.11.07\n19:00:00 A: only here →👍(B)\n')};
+  const items = [old];
+  for (const entry of base.entries) items.push({path:entry.path,data:await base.readEntryBytes(entry)});
+  await page.goto('/');
+  const el = id=>page.locator('#'+id);
+  await el('base-input').setInputFiles({name:'versions.zip',mimeType:'application/zip',buffer:Buffer.from(buildZip(items))});
+  await el('source-input').setInputFiles([f('account-A.zip'),f('account-B.zip')]);
+  await el('mapping-input').setInputFiles(f('mapping.synthetic.json'));
+  await el('source-account-0').fill('account-A');
+  await el('source-account-1').fill('account-B');
+  await el('analyze').click();
+  await expect(el('warnings-area')).toContainText('W_HISTORY_RETAINED');
+  await expect(el('warnings-area')).toContainText(old.path);
+  await expect(el('report-preview')).not.toContainText(old.path);
+  await expect(el('save-zip')).toBeDisabled();
+  await el('confirm-warnings').check();
+  await el('save-zip').click();
+  const download = page.waitForEvent('download');
+  await el('download-link').click();
+  const path = info.outputPath('retained.zip');
+  await (await download).saveAs(path);
+  const zip = await openZip(readFileSync(path));
+  const names = zip.entries.map(e=>e.path);
+  expect(names).toContain('samplever2.0.txt');
+  expect(names).not.toContain('samplever1.9.txt');
+  expect(await zip.readEntryBytes(zip.entries.find(e=>e.path===old.path))).toEqual(old.data);
+});

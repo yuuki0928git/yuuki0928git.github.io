@@ -41,6 +41,7 @@ function makePlanSummary(plan) {
     needsWarningConfirm: plan.needsWarningConfirm,
     inventory: plan.inventory,
     retired: plan.retired,
+    heldCount: plan.held.length,
     planned: plan.planned.map((p) => ({
       kind: p.kind,
       target: p.target,
