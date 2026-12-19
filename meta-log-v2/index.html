@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'none'"
+    />
+    <meta name="theme-color" content="#f7f5ef" />
+    <title>会話ログ更新 v2（試作）</title>
+    <link rel="stylesheet" href="style.css?v=20261219-v2a1" />
+  </head>
+  <body>
+    <div class="page">
+      <div class="topline">
+        <span><span class="dot" aria-hidden="true"></span>Yuuki Tools</span>
+        <span>v2 Prototype · Local only</span>
+      </div>
+      <nav class="toolnav" aria-label="ページの移動">
+        <a href="../tools/">← ツール一覧</a>
+        <a href="../meta-log-python/web/">現行Python版</a>
+        <a href="../meta-log/">旧JS版</a>
+      </nav>
+      <header class="hero">
+        <div class="decoration" aria-hidden="true"></div>
+        <p class="tag">ブラウザ内完結 · 通信なし · 試作版</p>
+        <h1>会話ログ更新 v2</h1>
+        <p class="intro">
+          Instagram / Messenger のMetaエクスポートを、既存ログへ安全に照合・追記します。写真・動画は展開せず、会話内容は外部へ送信しません。
+        </p>
+      </header>
+
+      <main>
+        <section aria-labelledby="step1-heading">
+          <h2 id="step1-heading">1　入力ファイルを選ぶ</h2>
+
+          <label class="file-field" for="base-input">
+            既存ログZIP（原本は変更しません）
+            <input disabled id="base-input" type="file" accept=".zip" />
+            <small>入力ZIPは変更しません。更新ZIPには登録済みの会話ごとに全文を含む最新版だけを収録し、無関係なファイルは保持します。</small>
+          </label>
+
+          <label class="file-field" for="source-input">
+            MetaエクスポートZIP / 個別JSON
+            <input disabled id="source-input" type="file" accept=".zip,.json" multiple />
+            <small>複数選択可。各入力ごとにソースアカウント（例 account-A / account-B）を明示指定してください。</small>
+          </label>
+
+          <div id="source-meta-list" class="source-meta-list" aria-live="polite"></div>
+
+          <label class="file-field" for="mapping-input">
+            mapping.json（初回のみ・reconstructed-1.0）
+            <input disabled id="mapping-input" type="file" accept=".json" />
+            <small>前回のv2更新ZIP内に __converter_v2/mapping.json がある場合は省略できます。旧schema 1 / 旧JS schemaVersion 2 は自動変換しません。</small>
+          </label>
+
+          <div class="options-grid">
+            <label class="inline-field" for="mode-select">
+              処理モード
+              <select id="mode-select">
+                <option value="both" selected>両方（通常＋完全統合）</option>
+                <option value="normal">通常ログのみ</option>
+                <option value="integrated">完全統合ログのみ</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="check-field" for="allow-new-log">
+            <input id="allow-new-log" type="checkbox" />
+            <span>確定済み対応表に一致する新規通常ログの作成を許可する（既定は禁止）</span>
+          </label>
+
+          <div class="actions">
+            <button id="analyze" type="button">調査・照合</button>
+            <button id="cancel" type="button" class="secondary" disabled>中止</button>
+            <button id="reset" type="button" class="secondary">リセット</button>
+          </div>
+        </section>
+
+        <section aria-labelledby="step2-heading">
+          <h2 id="step2-heading">2　照合結果の確認と保存</h2>
+          <p id="status" role="status" aria-live="polite">ファイルを選択して「調査・照合」を押してください。</p>
+
+          <div id="summary-area" hidden></div>
+          <div id="inventory-area" hidden></div>
+          <div id="planned-area" hidden></div>
+          <div id="warnings-area" hidden></div>
+          <div id="blocked-area" hidden></div>
+          <div id="unmapped-area" hidden></div>
+          <div id="ignored-area" hidden></div>
+
+          <div id="confirm-area" class="confirm-area" hidden>
+            <label id="confirm-warnings-wrap" class="check-field" for="confirm-warnings" hidden>
+              <input id="confirm-warnings" type="checkbox" />
+              <span>警告内容を確認しました</span>
+            </label>
+            <label id="confirm-mapping-wrap" class="check-field" for="confirm-mapping-update" hidden>
+              <input id="confirm-mapping-update" type="checkbox" />
+              <span>__converter_v2/mapping.json の新規同梱／更新を確認しました</span>
+            </label>
+          </div>
+
+          <div class="actions stack-mobile">
+            <button id="save-zip" type="button" disabled>更新ZIPを保存</button>
+          </div>
+          <a id="download-link" class="download-btn" hidden>updated_logs_v2.zip をダウンロード</a>
+
+          <div class="report-area" id="report-area" hidden>
+            <label class="check-field" for="report-include-details">
+              <input id="report-include-details" type="checkbox" />
+              <span>端末内確認用に識別名（ターゲット・アカウント・フォルダID）を含める</span>
+            </label>
+            <div class="actions">
+              <button id="download-report" type="button" class="secondary">監査レポートJSONを保存</button>
+              <button id="download-mapping" type="button" class="secondary" hidden>編集済みmappingを保存</button>
+            </div>
+            <pre id="report-preview" class="code-preview" aria-label="監査レポートJSONプレビュー"></pre>
+          </div>
+
+          <p class="note">
+            監査レポートに会話本文・端末パス・メールアドレスは含めません。リセット・完了後にWorker参照とBlob URLを解放します（OS/ブラウザの物理メモリ消去は保証しません）。
+          </p>
+        </section>
+      </main>
+
+      <footer>
+        meta-log-v2 試作版 2.0.0-alpha.1 · Meta (Instagram / Messenger) 限定 · 外部通信ゼロ (CSP: connect-src 'none')<br />
+        5GiB ZIPおよびiPad実機メモリ限界は未検証です。既存正本ログは変更しません。
+      </footer>
+    </div>
+    <script type="module" src="app.js?v=20261219-v2a1"></script>
+  </body>
+</html>

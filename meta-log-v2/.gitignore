@@ -1,0 +1,9 @@
+node_modules/
+test-results/
+playwright-report/
+*.zip
+mapping.json
+mapping.updated.json
+audit-report-*.json
+*.log
+.DS_Store

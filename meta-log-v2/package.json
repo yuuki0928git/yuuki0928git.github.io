@@ -1,0 +1,17 @@
+{
+  "name": "meta-log-v2",
+  "version": "2.0.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "description": "Static browser-based Meta (Instagram/Messenger) conversation log updater v2 (prototype)",
+  "scripts": {
+    "test": "node --test tests/inflate-raw.test.mjs tests/zip-reader.test.mjs tests/engine.test.mjs",
+    "test:browser": "playwright test",
+    "serve": "python3 -m http.server 4182 --bind 127.0.0.1",
+    "build:worker": "node build-worker.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1",
+    "esbuild": "0.27.7"
+  }
+}
