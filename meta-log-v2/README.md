@@ -1,10 +1,10 @@
-# 会話ログ更新 v2（試作 / meta-log-v2）
+# 会話ログ更新 v2（meta-log-v2）
 
-管理ID: LOG-CONVERTER-V2-001 / 2026-12-19 JST / 試作版 `2.0.0-alpha.1`
+管理ID: LOG-CONVERTER-V2-001 / 2026-12-19 JST / `2.0.0`
 
 Instagram / Messenger の Meta エクスポート ZIP または個別 JSON を、既存の会話ログ ZIP（通常版・完全統合版）へ安全に照合・追記する静的 Web アプリです。ビルド不要の HTML/CSS/ES Modules + Web Worker で完結し、外部通信・Pyodide・AI API・サーバーを使いません。
 
-> **注意**：本試作は第1段階として Meta（Instagram / Messenger）のエクスポートのみを対象とします。LINE / ChatGPT 等は別フェーズです。既存の `meta-log/` および `meta-log-python/web/` は変更していません。
+> **注意**：v2は Meta（Instagram / Messenger）のエクスポートのみを対象とします。LINE / ChatGPT 等は別フェーズです。旧URLからは `/meta-log-v2/` に移動します。旧実装はコミット `85983f596a7a2b983ad96e247f94e7d33ed8bae6` の `meta-log/` と `meta-log-python/` に保存されています。
 
 ## 更新ZIPの収録ルール
 
@@ -44,7 +44,7 @@ python3 -m http.server 4182 --bind 127.0.0.1
 ## テストコマンド
 
 ```sh
-# Node 単体テスト（実行済み: 40/40 PASS）
+# Node 単体テスト（実行済み: 41/41 PASS）
 npm test
 
 # 添付 fixtures/ がある環境での T01 固定期待値試験
@@ -63,7 +63,7 @@ npm run test:browser
 - 固定試験には開発キットの合成 fixtures ディレクトリを指定してください。ブラウザ試験には Python 3 も必要です。実ログは使用しません。
 - 入力を有効化する前に生成済み worker-source.js を読込みます。Worker は固定のコードだけから Blob として起動します。配信時はビルド不要です。worker.js とその依存の変更後は必ず npm run build:worker を実行し、生成物も更新してください。
 - ZIP 5GiB、目次32MiB・10万項目、読取対象の圧縮前後各32MiB、JSON・対応表・既存TXT合計256MiB、既存ZIPコピー対象の圧縮後合計256MiBを上限とします。再読込や出力検証でさらに制限されます。使用メモリの上限ではありません。
-- 独立評価は BASELINE_AUDIT.md と VALIDATION.md 末尾を参照してください。承認前の公開・入口変更は禁止です。
-- 5GiB実ZIP、iPad/iPhone Safari実機メモリ限界・ファイルピッカー・Blob保存挙動は未確認。
+- 独立評価は BASELINE_AUDIT.md と VALIDATION.md 末尾を参照してください。
+- iPad/iPhone Safari実機メモリ限界・ファイルピッカー・Blob保存挙動は未確認。
 - 11月版参照Python（`schema_version: 1`）および旧JS版（`schemaVersion: 2`）との互換性・自動変換は保証しません。
 - 出力ZIPの圧縮方式は決定論的な STORE（未変更メンバーは元圧縮方式のrawバイトをそのまま保持）です。

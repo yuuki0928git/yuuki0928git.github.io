@@ -275,3 +275,24 @@ test('T11: virtual ZIP64 central directory beyond 4 GiB reads under 10 KB', asyn
   assert.equal(dec(await z.readEntryBytes(z.entries[0])),'hello');
   assert(total < 10000, String(total));
 });
+
+test('T11: signed and unsigned data descriptors must agree with the directory', async () => {
+  for (const signed of [false,true]) {
+    const base = Buffer.from(makeRawSingleEntryZip({gpbf:8}));
+    const cd = base.readUInt32LE(base.length-6);
+    const descriptor = Buffer.alloc(signed ? 16 : 12);
+    if (signed) descriptor.writeUInt32LE(0x08074b50);
+    base.copy(descriptor,signed?4:0,14,26);
+    base.fill(0,14,26);
+    const bytes = Buffer.concat([base.subarray(0,cd),descriptor,base.subarray(cd)]);
+    bytes.writeUInt32LE(cd+descriptor.length,bytes.length-6);
+    const zip = await openZip(bytes);
+    assert.equal(dec(await zip.readEntryBytes(zip.entries[0])),'hello');
+    for (const offset of [0,4,8]) {
+      const bad = Buffer.from(bytes);
+      bad[cd+(signed?4:0)+offset] ^= 1;
+      const archive = await openZip(bad);
+      await assert.rejects(archive.readEntryBytes(archive.entries[0]),{code:'E_ZIP_DESCRIPTOR'});
+    }
+  }
+});

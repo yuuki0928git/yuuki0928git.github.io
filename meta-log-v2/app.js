@@ -170,7 +170,7 @@ function renderSourceMetaInputs() {
 
     const row = makeEl('div', 'source-meta-row');
 
-    const accLabel = makeEl('label', null, 'ソースアカウント（必須）');
+    const accLabel = makeEl('label', null, `${idx + 1}件目のアカウントID（必須）`);
     const accInput = document.createElement('input');
     accInput.type = 'text';
     accInput.placeholder = '例: account-A';

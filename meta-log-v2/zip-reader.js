@@ -345,6 +345,7 @@ export async function openZip(input, customLimits = {}) {
       nfcPath: pathCheck.nfcPath,
       isDirectory: pathCheck.isDirectory,
       gpbf,
+      wideSizes: needCompressed || needUncompressed,
       method,
       modTime,
       modDate,
@@ -375,7 +376,7 @@ export async function openZip(input, customLimits = {}) {
     if ((lfhGpbf & 0x0001) !== 0) {
       throw makeZipError('E_ZIP_ENCRYPTED', '暗号化ZIPはサポートしていません。');
     }
-    if (lfhMethod !== entry.method) {
+    if (lfhGpbf !== entry.gpbf || lfhMethod !== entry.method) {
       throw makeZipError('E_ZIP_LFH_MISMATCH', 'ローカルヘッダと目次の圧縮方式が一致しません。');
     }
 
@@ -391,6 +392,23 @@ export async function openZip(input, customLimits = {}) {
       throw makeZipError('E_ZIP_LFH_MISMATCH', 'ローカルヘッダと目次のファイル名が一致しません。');
     }
 
+    // Bit 3 puts the CRC and sizes after the payload. The signature is optional.
+    if (lfhGpbf & 8) {
+      const start = dataOffset + entry.compressedSize;
+      const wide = entry.wideSizes || lfhView.getUint32(18, true) === MAX_U32 ||
+        lfhView.getUint32(22, true) === MAX_U32;
+      const width = wide ? 8 : 4;
+      const length = 4 + width * 2;
+      const fail = () => makeZipError('E_ZIP_DESCRIPTOR', 'データ記述子と目次のCRCまたはサイズが一致しません。');
+      if (cdOffset - start < length) throw fail();
+      const bytes = await source.readRange(start, Math.min(cdOffset - start, length + 4));
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const size = i => wide ? view.getBigUint64(i, true) : BigInt(view.getUint32(i, true));
+      const matches = i => view.byteLength >= i + length && view.getUint32(i, true) === entry.crc32 &&
+        size(i + 4) === BigInt(entry.compressedSize) &&
+        size(i + 4 + width) === BigInt(entry.uncompressedSize);
+      if (!matches(0) && !(view.getUint32(0, true) === 0x08074b50 && matches(4))) throw fail();
+    }
     return { dataOffset, compressedSize: entry.compressedSize };
   }
 

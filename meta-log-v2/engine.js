@@ -6,7 +6,7 @@ import { decodeUtf8Strict, detectEol, encodeUtf8, sha256Hex } from './encoding.j
 import { canonicalParticipantList } from './meta-parser.js';
 import { V2_MAPPING_ZIP_PATH } from './mapping.js';
 
-export const TOOL_VERSION = '2.0.0-alpha.1';
+export const TOOL_VERSION = '2.0.0';
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 const MAX_CONTEXT_EVENTS = 12;

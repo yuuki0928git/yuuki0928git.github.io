@@ -1,9 +1,9 @@
 {
   "name": "meta-log-v2",
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Static browser-based Meta (Instagram/Messenger) conversation log updater v2 (prototype)",
+  "description": "Static browser-based Meta (Instagram/Messenger) conversation log updater v2",
   "scripts": {
     "test": "node --test tests/inflate-raw.test.mjs tests/zip-reader.test.mjs tests/engine.test.mjs",
     "test:browser": "playwright test",
